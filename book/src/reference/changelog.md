@@ -7,6 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Optional OTLP trace export.** Off unless
+  `OTEL_EXPORTER_OTLP_ENDPOINT` is set; with it unset, behaviour,
+  outbound requests and log output are unchanged. Works with any
+  OpenTelemetry collector or OTLP-compatible backend.
+  - Transport: OTLP/gRPC (default, plaintext) or OTLP/HTTP protobuf
+    (`OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`, supports `https://`
+    through the existing HTTP client). `OTEL_EXPORTER_OTLP_HEADERS`,
+    `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_SERVICE_NAME` (default `tim`)
+    and `OTEL_RESOURCE_ATTRIBUTES` are honoured.
+  - Request span (kind `SERVER`) named after the matched route pattern,
+    parented on the inbound W3C `traceparent`. The response
+    `traceparent` names that span (same trace id and sampling flags).
+    5xx marks the span as an error; 4xx does not. `/health`, `/healthz`
+    and `/auth/health` produce no spans. The access-log line also carries
+    the span's `span_id`.
+  - Outbound OIDC calls (discovery, JWKS, token exchange) are `CLIENT`
+    spans and carry their `traceparent`; `url.full` has no query string.
+  - Never exported: bodies, form fields, query strings, header values,
+    tokens and claims, OAuth `code` / `state` / `nonce`, session ids and
+    log events. Dependency spans (e.g. `tower_http`) are not exported.
+  - With export on, SIGTERM / Ctrl-C stops TIM gracefully and flushes
+    queued spans. An unreachable collector does not affect requests.
+  - See `book/src/observability.md`.
+
+### Security
+
+- New `src/preflight/banned_defaults.rs` module wired into `tim serve`
+  after config load + after the JWT fingerprint-pin check. Loads the
+  fleet-wide `preflight/banned-defaults.json` registry at build time
+  (`include_str!`), walks the resolved config JSON for placeholder /
+  demo secrets under secret-shaped field names, and enforces the TIM
+  env rows: `TIM_DATABASE_PASSWORD` must be set + non-banned,
+  `TIM_ADMIN_TOKEN` must have ≥ 128 bits entropy. Policy respects
+  `APP_ENV`: `prod` / `staging` → Fatal (exit 78), `dev` / unset →
+  Warn-only. Skips env-var-shaped leaf values (TIM config carries
+  env-var references under paths ending in `_env`). Pentest-readiness
+  Tier-1 (startup-guard SPEC.md).
+- **BREAKING** (operator-visible): session + custom-JWT Set-Cookie now
+  declares `SameSite=Strict` (was `Lax`). TIM has no legitimate cross-
+  site POST flow, so Strict is safe and closes a top-nav CSRF variant
+  that Lax permits on form submits. Addresses deep-dive finding H-2
+  / PATTERNS.md §1. Updated existing `it_legacy_compat` assertion and
+  added a `build_cookie` unit test. Pentest-readiness Tier-1.
+- Doctor + `tim serve` now compute SHA-256 fingerprints of every loaded
+  JWT signing keypair (PKCS#1 private DER + SPKI public DER) and
+  compare against `doctor::BANNED_KEY_FINGERPRINTS`. The four fixtures
+  under `tests/fixtures/test-jwt-private*.pem` are pinned. On a hit,
+  `tim serve` logs an ERROR per kid and exits with code 78
+  (sysexits `EX_CONFIG`); `tim doctor` emits a FAIL check in the
+  `jwt.private_key` section. Prevents a committed test key from being
+  deployed as the signing key. Pentest-readiness Tier-1.
+- `.gitignore` now excludes `docker-compose.override.yml`. The file
+  is local-dev-only (ships a test admin token + null session key).
+  New `docker-compose.override.yml.example` documents the expected
+  shape with `<SET-ME>` placeholders and a prominent "LOCAL DEV ONLY"
+  header. Pentest-readiness Tier-1 (deep-dive A-1 / D-1).
+- **BREAKING** (operator action): `docker-compose.yml` no longer
+  defaults `TIM_DATABASE_PASSWORD` to `changeme`. Both occurrences
+  (lines 10, 44) now use `${TIM_DATABASE_PASSWORD:?...}` fail-closed
+  substitution. `docker compose up` exits with a clear error if the
+  variable is unset. Pentest-readiness Tier-1 (deep-dive A-2).
+
 ### Fixed
 
 - Allow `clippy::double_must_use` in `Cargo.toml [lints.clippy]`.
