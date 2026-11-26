@@ -217,6 +217,39 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
         std::process::exit(78);
     }
 
+    // Pentest-readiness Tier-1: shared fleet-wide BANNED-DEFAULTS
+    // preflight. Walks the resolved config JSON for placeholder /
+    // demo secrets, enforces TIM env-var rows (TIM_DATABASE_PASSWORD
+    // present + non-banned, TIM_ADMIN_TOKEN has ≥ 128 bits entropy),
+    // and fails boot when APP_ENV=prod|staging. In dev, findings are
+    // emitted as WARN only. See src/preflight/banned_defaults.rs.
+    let env_mode = tim::preflight::banned_defaults::EnvMode::from_env();
+    let cfg_json = serde_json::to_value(&config).context("serialize config for preflight scan")?;
+    let findings = tim::preflight::banned_defaults::run(&cfg_json, env_mode);
+    for f in &findings {
+        match f.kind {
+            tim::preflight::banned_defaults::Kind::Fatal => tracing::error!(
+                preflight.path = %f.path,
+                preflight.preview = %f.preview,
+                "preflight FATAL: {}",
+                f.message
+            ),
+            tim::preflight::banned_defaults::Kind::Warn => tracing::warn!(
+                preflight.path = %f.path,
+                preflight.preview = %f.preview,
+                "preflight WARN: {}",
+                f.message
+            ),
+        }
+    }
+    if tim::preflight::banned_defaults::has_fatal(&findings) {
+        tracing::error!(
+            env_mode = ?env_mode,
+            "preflight banned-defaults check failed; refusing to boot."
+        );
+        std::process::exit(78);
+    }
+
     let db_url = std::env::var(&config.database.url_env).with_context(|| {
         format!(
             "database URL env var `{}` is not set (see tim.yaml database.url_env)",

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- New `src/preflight/banned_defaults.rs` module wired into `tim serve`
+  after config load + after the JWT fingerprint-pin check. Loads the
+  fleet-wide `preflight/banned-defaults.json` registry at build time
+  (`include_str!`), walks the resolved config JSON for placeholder /
+  demo secrets under secret-shaped field names, and enforces the TIM
+  env rows: `TIM_DATABASE_PASSWORD` must be set + non-banned,
+  `TIM_ADMIN_TOKEN` must have ≥ 128 bits entropy. Policy respects
+  `APP_ENV`: `prod` / `staging` → Fatal (exit 78), `dev` / unset →
+  Warn-only. Skips env-var-shaped leaf values (TIM config carries
+  env-var references under paths ending in `_env`). Pentest-readiness
+  Tier-1 (startup-guard SPEC.md).
 - **BREAKING** (operator-visible): session + custom-JWT Set-Cookie now
   declares `SameSite=Strict` (was `Lax`). TIM has no legitimate cross-
   site POST flow, so Strict is safe and closes a top-nav CSRF variant
