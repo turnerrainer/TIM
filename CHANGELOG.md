@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **BREAKING** (operator action): `docker-compose.yml` no longer
+  defaults `TIM_DATABASE_PASSWORD` to `changeme`. Both occurrences
+  (lines 10, 44) now use `${TIM_DATABASE_PASSWORD:?...}` fail-closed
+  substitution. `docker compose up` exits with a clear error if the
+  variable is unset. Pentest-readiness Tier-1 (deep-dive A-2).
+
 ### Fixed
 
 - Allow `clippy::double_must_use` in `Cargo.toml [lints.clippy]`.
