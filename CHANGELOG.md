@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Doctor + `tim serve` now compute SHA-256 fingerprints of every loaded
+  JWT signing keypair (PKCS#1 private DER + SPKI public DER) and
+  compare against `doctor::BANNED_KEY_FINGERPRINTS`. The four fixtures
+  under `tests/fixtures/test-jwt-private*.pem` are pinned. On a hit,
+  `tim serve` logs an ERROR per kid and exits with code 78
+  (sysexits `EX_CONFIG`); `tim doctor` emits a FAIL check in the
+  `jwt.private_key` section. Prevents a committed test key from being
+  deployed as the signing key. Pentest-readiness Tier-1.
 - `.gitignore` now excludes `docker-compose.override.yml`. The file
   is local-dev-only (ships a test admin token + null session key).
   New `docker-compose.override.yml.example` documents the expected

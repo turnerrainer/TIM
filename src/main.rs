@@ -199,6 +199,24 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     };
     info!(kid = %signer.kid(), "loaded RSA signing key");
 
+    // Pentest-readiness Tier-1: banned-fingerprint pin. SHA-256 of
+    // every loaded key's DER (both PKCS#1 private + SPKI public) is
+    // checked against `doctor::BANNED_KEY_FINGERPRINTS`. Known test
+    // fixtures and any future compromised keys land there. On a hit we
+    // log an ERROR per offending kid and exit(78) (sysexits EX_CONFIG)
+    // — refusing to serve on a key that is public-by-design.
+    let hits = doctor::banned_fingerprint_hits(&signer.fingerprints());
+    if !hits.is_empty() {
+        for (kid, subject) in &hits {
+            tracing::error!(
+                kid = %kid,
+                subject = %subject,
+                "BANNED JWT signing key fingerprint — refusing to boot. Replace the key before deploying."
+            );
+        }
+        std::process::exit(78);
+    }
+
     let db_url = std::env::var(&config.database.url_env).with_context(|| {
         format!(
             "database URL env var `{}` is not set (see tim.yaml database.url_env)",

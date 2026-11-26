@@ -9,11 +9,12 @@ use jsonwebtoken::{
     decode, decode_header, encode, Algorithm, DecodingKey, EncodingKey, Header, TokenData,
     Validation,
 };
-use rsa::pkcs1::EncodeRsaPublicKey;
-use rsa::pkcs8::DecodePrivateKey;
+use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey};
+use rsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
 use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::error::{Result, TimError};
 
@@ -37,6 +38,23 @@ struct KeyPair {
     encoding: EncodingKey,
     decoding: DecodingKey,
     public: RsaPublicKey,
+    /// SHA-256 of the RSA PKCS#1 DER private-key encoding. Captured at
+    /// parse time so doctor can pin-ban known test fixtures without
+    /// having to re-read the source PEM.
+    private_der_sha256: [u8; 32],
+    /// SHA-256 of the SPKI DER public-key encoding.
+    public_der_sha256: [u8; 32],
+}
+
+/// Fingerprint pair for a loaded `JwtSigner` keypair. Hex-encoded lower-
+/// case SHA-256. The private form hashes the RSA PKCS#1 DER (the inner
+/// RSA key); the public form hashes the SPKI DER. Both forms match the
+/// values pinned in `doctor::BANNED_KEY_FINGERPRINTS`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyFingerprints {
+    pub kid: String,
+    pub private_der_sha256: String,
+    pub public_der_sha256: String,
 }
 
 impl JwtSigner {
@@ -207,6 +225,34 @@ impl JwtSigner {
         serde_json::json!({ "keys": keys })
     }
 
+    /// SHA-256 fingerprints of every loaded keypair (current + previous
+    /// if an active rotation grace period is configured). Used by
+    /// `doctor::check_banned_fingerprints` to fail boot if a known test
+    /// fixture is being served as the signing key. Returns hex-encoded,
+    /// lowercase strings.
+    pub fn fingerprints(&self) -> Vec<KeyFingerprints> {
+        fn hex32(b: &[u8; 32]) -> String {
+            let mut s = String::with_capacity(64);
+            for byte in b {
+                s.push_str(&format!("{:02x}", byte));
+            }
+            s
+        }
+        let mut out = vec![KeyFingerprints {
+            kid: self.current.kid.clone(),
+            private_der_sha256: hex32(&self.current.private_der_sha256),
+            public_der_sha256: hex32(&self.current.public_der_sha256),
+        }];
+        if let Some(prev) = &self.previous {
+            out.push(KeyFingerprints {
+                kid: prev.kid.clone(),
+                private_der_sha256: hex32(&prev.private_der_sha256),
+                public_der_sha256: hex32(&prev.public_der_sha256),
+            });
+        }
+        out
+    }
+
     /// Emit the public key of the current signing key as a PKCS#1 PEM
     /// string.
     ///
@@ -239,11 +285,24 @@ impl KeyPair {
             .map_err(|e| TimError::Crypto(format!("encode public PKCS#1: {e}")))?;
         let decoding = DecodingKey::from_rsa_pem(public_pem.as_bytes())
             .map_err(|e| TimError::Crypto(format!("jsonwebtoken decoding key: {e}")))?;
+        // Compute SHA-256 fingerprints of the canonical DER encodings
+        // used by `doctor::check_banned_fingerprints` (pentest-readiness
+        // Tier-1: ban known test-fixture keys at boot).
+        let priv_der = private
+            .to_pkcs1_der()
+            .map_err(|e| TimError::Crypto(format!("encode private PKCS#1 DER: {e}")))?;
+        let pub_der = public
+            .to_public_key_der()
+            .map_err(|e| TimError::Crypto(format!("encode public SPKI DER: {e}")))?;
+        let private_der_sha256: [u8; 32] = Sha256::digest(priv_der.as_bytes()).into();
+        let public_der_sha256: [u8; 32] = Sha256::digest(pub_der.as_bytes()).into();
         Ok(Self {
             kid,
             encoding,
             decoding,
             public,
+            private_der_sha256,
+            public_der_sha256,
         })
     }
 
