@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **BREAKING** (operator-visible): session + custom-JWT Set-Cookie now
+  declares `SameSite=Strict` (was `Lax`). TIM has no legitimate cross-
+  site POST flow, so Strict is safe and closes a top-nav CSRF variant
+  that Lax permits on form submits. Addresses deep-dive finding H-2
+  / PATTERNS.md §1. Updated existing `it_legacy_compat` assertion and
+  added a `build_cookie` unit test. Pentest-readiness Tier-1.
 - Doctor + `tim serve` now compute SHA-256 fingerprints of every loaded
   JWT signing keypair (PKCS#1 private DER + SPKI public DER) and
   compare against `doctor::BANNED_KEY_FINGERPRINTS`. The four fixtures

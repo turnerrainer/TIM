@@ -599,9 +599,13 @@ async fn auth_health(State(s): State<AppState>) -> Json<serde_json::Value> {
 
 fn build_cookie(name: &str, token: &str) -> HeaderValue {
     // Finding 15 restores JVM's Set-Cookie shape. Adds `Secure` +
-    // `SameSite=Lax` — JVM omitted both, which is unsafe.
+    // `SameSite=Strict` — JVM omitted both, which is unsafe.
+    // Pentest-readiness Tier-1 (deep-dive H-2): flipped Lax → Strict
+    // per PATTERNS.md §1. TIM has no legitimate cross-site POST flow,
+    // so Strict is safe and closes a top-nav CSRF variant that Lax
+    // still accepts on form submits.
     HeaderValue::from_str(&format!(
-        "{name}={token}; Path=/; HttpOnly; Secure; SameSite=Lax"
+        "{name}={token}; Path=/; HttpOnly; Secure; SameSite=Strict"
     ))
     .unwrap_or_else(|_| HeaderValue::from_static(""))
 }
@@ -999,4 +1003,30 @@ async fn jwt_extend_session_compat(
         .await?;
     let cookie = build_cookie(cookie_name, &resp.token);
     Ok(with_optional_set_cookie(Json(resp), Some(cookie)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pentest-readiness Tier-1 (deep-dive H-2): session cookies must
+    /// carry `SameSite=Strict`, not `Lax`. TIM has no legitimate cross-
+    /// site POST flow, so Strict is safe and closes a top-nav CSRF
+    /// variant that Lax still permits on form submits.
+    #[test]
+    fn build_cookie_uses_samesite_strict() {
+        let hv = build_cookie("JWTTOKEN", "test-token-value");
+        let s = hv.to_str().unwrap();
+        assert!(
+            s.contains("SameSite=Strict"),
+            "cookie must declare SameSite=Strict; got `{s}`"
+        );
+        assert!(
+            !s.contains("SameSite=Lax"),
+            "cookie must not declare SameSite=Lax; got `{s}`"
+        );
+        assert!(s.contains("HttpOnly"), "cookie must be HttpOnly");
+        assert!(s.contains("Secure"), "cookie must have Secure flag");
+        assert!(s.starts_with("JWTTOKEN=test-token-value;"));
+    }
 }
