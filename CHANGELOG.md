@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `.gitignore` now excludes `docker-compose.override.yml`. The file
+  is local-dev-only (ships a test admin token + null session key).
+  New `docker-compose.override.yml.example` documents the expected
+  shape with `<SET-ME>` placeholders and a prominent "LOCAL DEV ONLY"
+  header. Pentest-readiness Tier-1 (deep-dive A-1 / D-1).
 - **BREAKING** (operator action): `docker-compose.yml` no longer
   defaults `TIM_DATABASE_PASSWORD` to `changeme`. Both occurrences
   (lines 10, 44) now use `${TIM_DATABASE_PASSWORD:?...}` fail-closed

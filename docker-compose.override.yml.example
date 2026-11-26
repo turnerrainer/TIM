@@ -1,0 +1,6 @@
+# LOCAL DEV ONLY — never commit real secrets. Copy to docker-compose.override.yml and fill in values.
+services:
+  tim:
+    environment:
+      - TIM_ADMIN_TOKEN=<SET-ME>
+      - TIM_SESSION_ENCRYPTION_KEY=<SET-ME>
