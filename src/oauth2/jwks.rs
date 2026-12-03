@@ -72,11 +72,25 @@ impl JwksCache {
             let now = Instant::now();
             if let Some(prev) = last.get(jwks_uri) {
                 if now.duration_since(*prev) < self.min_forced_interval {
+                    tracing::debug!(
+                        jwks_uri = %jwks_uri,
+                        min_interval_seconds = self.min_forced_interval.as_secs(),
+                        "JWKS forced refresh rate-limited"
+                    );
                     return Ok(None);
                 }
             }
             last.insert(jwks_uri.to_string(), now);
         }
+        // Operator-visible signal: this fires when TIM observed a token
+        // with a `kid` the cached JWKS did not know — almost always an
+        // IdP key rotation. SIEM / Grafana can key on it to detect
+        // rotation events before support tickets arrive.
+        tracing::info!(
+            jwks_uri = %jwks_uri,
+            tim.operation = "jwks.refresh",
+            "JWKS forced refresh — IdP may have rotated signing keys"
+        );
         let fresh = load(&self.http, jwks_uri)
             .await
             .map_err(LoaderErr::into_tim_error_owned)?;
