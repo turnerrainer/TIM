@@ -71,15 +71,25 @@ fn attr(span: &SpanData, key: &str) -> Option<String> {
         .map(|kv| kv.value.to_string())
 }
 
-/// Thread-local subscriber with the production OTel layer exporting into
-/// `Captured`. `#[tokio::test]` runs on the current thread, so the guard
-/// covers every request in the test.
-fn otel_capture() -> (Captured, TracerProvider, tracing::subscriber::DefaultGuard) {
+/// Build the `Captured` exporter + its `TracerProvider` and flip the
+/// process-global "export active" flag. The subscriber that routes
+/// spans into the exporter is built separately by each caller: most
+/// tests want a minimal `registry` + `observability::layer`, the
+/// access-log test adds a `fmt::layer` on top.
+fn captured_provider() -> (Captured, TracerProvider) {
     observability::set_otel_active_for_tests(true);
     let captured = Captured::default();
     let provider = TracerProvider::builder()
         .with_simple_exporter(captured.clone())
         .build();
+    (captured, provider)
+}
+
+/// Thread-local subscriber with the production OTel layer exporting into
+/// `Captured`. `#[tokio::test]` runs on the current thread, so the guard
+/// covers every request in the test.
+fn otel_capture() -> (Captured, TracerProvider, tracing::subscriber::DefaultGuard) {
+    let (captured, provider) = captured_provider();
     let subscriber = tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::new("debug"))
         .with(observability::layer(&provider));
@@ -258,11 +268,7 @@ async fn access_log_line_names_the_exported_span() {
     let Some(router) = setup(None).await else {
         return;
     };
-    observability::set_otel_active_for_tests(true);
-    let captured = Captured::default();
-    let provider = TracerProvider::builder()
-        .with_simple_exporter(captured.clone())
-        .build();
+    let (captured, provider) = captured_provider();
     let logs = LogBuf::default();
     let subscriber = tracing_subscriber::registry()
         .with(tracing_subscriber::EnvFilter::new("info"))
