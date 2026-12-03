@@ -22,10 +22,15 @@ ghcr.io or docker.io (the build failed, see "Fixed" below).
 ### Added
 
 - Observability: `tracing::info!` event on each forced JWKS
-  refresh (`jwks.refresh` operation), so SIEM / Grafana can key on
-  "provider rotated its signing key today" without scraping access
-  logs. `DEBUG` when the 60 s rate limit short-circuits a second
-  attempt.
+  refresh (`tim.operation = "jwks.refresh"`, carries the
+  `jwks_uri`), so SIEM / Grafana can key on "provider rotated its
+  signing key today" without scraping access logs. `DEBUG` when
+  the 60 s rate limit short-circuits a second attempt, so
+  refresh-churn (e.g. attacker spraying tokens with random `kid`
+  values) is diagnosable without flipping the signal stream. Log
+  contract pinned by `tests/security_jwks_refresh_log.rs` — both
+  the INFO level + `tim.operation` tag and the DEBUG rate-limit
+  line are regression-tested against being silently dropped.
 
 ### Fixed
 
