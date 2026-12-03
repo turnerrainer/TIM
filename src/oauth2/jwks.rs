@@ -334,4 +334,35 @@ mod tests {
         assert!(cache.refresh(&url).await.unwrap().is_none());
         m_new.assert_async().await;
     }
+
+    /// DoS-shield property: a failed refresh MUST still consume the
+    /// rate-limit slot. Otherwise an attacker could spray tokens with
+    /// random `kid` values and, as long as each upstream call errors,
+    /// coax `verify` into hammering the IdP's `/jwks` endpoint on
+    /// every request.
+    #[tokio::test]
+    async fn refresh_failure_still_consumes_the_rate_limit_slot() {
+        let mut server = mockito::Server::new_async().await;
+        // Exactly one upstream call — the second refresh must be
+        // short-circuited by the rate limit even though the first
+        // returned an error.
+        let m = server
+            .mock("GET", "/jwks")
+            .with_status(503)
+            .expect(1)
+            .create_async()
+            .await;
+        let cache = JwksCache::new(3600);
+        let url = format!("{}/jwks", server.url());
+
+        let err = cache.refresh(&url).await.unwrap_err();
+        assert!(matches!(err, TimError::BadGateway(_)), "{err:?}");
+        // Immediately retrying inside the 60 s window returns the
+        // "rate-limited, try later" signal without a network call.
+        assert!(
+            cache.refresh(&url).await.unwrap().is_none(),
+            "second refresh inside the window must not hit the IdP"
+        );
+        m.assert_async().await;
+    }
 }
