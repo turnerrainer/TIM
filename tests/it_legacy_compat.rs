@@ -513,7 +513,11 @@ async fn custom_jwt_extend_by_cookie_returns_new_set_cookie() {
     );
     assert!(set_cookie.contains("HttpOnly"));
     assert!(set_cookie.contains("Secure"));
-    assert!(set_cookie.contains("SameSite=Lax"));
+    // Pentest-readiness Tier-1 (deep-dive H-2): SameSite Lax → Strict.
+    assert!(
+        set_cookie.contains("SameSite=Strict"),
+        "Set-Cookie must use SameSite=Strict; got {set_cookie}"
+    );
 
     // Body: verify the new token is different from the old.
     let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)

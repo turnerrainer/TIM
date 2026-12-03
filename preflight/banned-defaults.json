@@ -1,0 +1,156 @@
+{
+  "$schema": "https://h2ck.me/schemas/banned-defaults.v1.json",
+  "description": "Registry of default/demo/placeholder credentials that MUST NOT reach production. Each Buerostack component loads this at boot and refuses to start if any config field or env var matches.",
+  "generated": "2026-11-26",
+  "fleet_scope": ["Ruuter","TIM","Resql","CronManager","DataMapper","FileFerry","XTR","Turvis"],
+  "banned_literal_values": [
+    "changeme",
+    "change-me",
+    "change_me",
+    "ChangeMe",
+    "CHANGEME",
+    "password",
+    "Password",
+    "Password1",
+    "Password123",
+    "admin",
+    "administrator",
+    "root",
+    "secret",
+    "Secret",
+    "demo",
+    "demo-secret",
+    "demo_secret",
+    "test",
+    "test-token",
+    "your-token-here",
+    "YOUR_TOKEN_HERE",
+    "replace-me",
+    "replace_me",
+    "default",
+    "example",
+    "example-token",
+    "letmein",
+    "qwerty",
+    "p@ssw0rd",
+    "cronmanager_password",
+    "tim_password",
+    "resql_password",
+    "fileferry_password",
+    "xtr_password",
+    "turvis_password",
+    "0000000000",
+    "1234567890",
+    "aaaaaaaaaa"
+  ],
+  "banned_substrings": [
+    "FIXME",
+    "TODO-SECRET",
+    "XXX",
+    "insecure"
+  ],
+  "banned_env_combinations": [
+    {
+      "component": "Ruuter",
+      "env": "RUUTER_HTTP_REWRITE",
+      "set_when_release_build": "FATAL",
+      "reason": "SSRF-bypass code path must not exist in release binaries"
+    },
+    {
+      "component": "Ruuter",
+      "env": "RUUTER_ADMIN_ENABLED",
+      "listener_scope_check": "admin endpoints must bind to non-public listener"
+    },
+    {
+      "component": "CronManager",
+      "env": "CRONMANAGER_DB_PASSWORD",
+      "missing_in_prod": "FATAL",
+      "banned_values_match": "banned_literal_values"
+    },
+    {
+      "component": "TIM",
+      "env": "TIM_DATABASE_PASSWORD",
+      "missing_in_prod": "FATAL",
+      "banned_values_match": "banned_literal_values"
+    },
+    {
+      "component": "TIM",
+      "env": "TIM_ADMIN_TOKEN",
+      "missing_in_prod": "FATAL",
+      "min_entropy_bits": 128
+    },
+    {
+      "component": "Turvis",
+      "env": "TURVIS_ADMIN_TOKEN",
+      "missing_in_prod": "FATAL",
+      "min_entropy_bits": 128
+    },
+    {
+      "component": "XTR",
+      "env": "XTR_INTER_SERVICE_TOKEN",
+      "missing_in_prod_when_public_listener": "FATAL"
+    },
+    {
+      "component": "XTR",
+      "env": "XTR_KEYSTORE_PASSWORD",
+      "missing_when_keystore_path_set": "FATAL"
+    },
+    {
+      "component": "FileFerry",
+      "env": "FILEFERRY_S3_ACCESS_KEY_ID",
+      "banned_values_match": "banned_literal_values"
+    }
+  ],
+  "banned_key_fingerprints_sha256": [
+    {
+      "sha256": "df413f3f875fd5958abb5828a816817e16c293ac20f0ffb3838ddb27416ca20f",
+      "subject": "private_key_der",
+      "comment": "TIM-on-Rust tests/fixtures/test-jwt-private.pem — committed test RSA key; refuse if loaded as a prod signing key",
+      "action": "FATAL",
+      "reason": "Known test RSA private key committed to repo history; forgeable for everyone"
+    },
+    {
+      "sha256": "8feb9a3763b4e3ffff42ffee6a92045ee4d47b4cddcc1d747dbd044ad40f65a3",
+      "subject": "public_key_der",
+      "comment": "TIM-on-Rust tests/fixtures/test-jwt-private.pem — its public-key DER fingerprint; use this to flag JWKS that still references the test key.",
+      "action": "FATAL",
+      "reason": "JWKS exposes public key of a known-compromised private key"
+    },
+    {
+      "sha256": "63fd502485151147751da4b101588c60f23e4d7cd59fe9408294d9aa4b05ca89",
+      "subject": "private_key_der",
+      "comment": "TIM-on-Rust tests/fixtures/test-jwt-private-alt.pem — committed test RSA key",
+      "action": "FATAL",
+      "reason": "Alternate test RSA private key committed to repo history"
+    },
+    {
+      "sha256": "03704429634f00d716dc441355b58d699d07fe31c2d06f7dbeaa4a4ea2bea79e",
+      "subject": "public_key_der",
+      "comment": "TIM-on-Rust tests/fixtures/test-jwt-private-alt.pem public-key DER",
+      "action": "FATAL",
+      "reason": "JWKS exposes public key of a known-compromised private key (alt)"
+    }
+  ],
+  "banned_jwk_kids": [
+    "test-key",
+    "test-key-1",
+    "test-key-2",
+    "dev-key",
+    "local-dev",
+    "example",
+    "demo"
+  ],
+  "banned_url_defaults": [
+    "http://localhost",
+    "http://host.docker.internal",
+    "http://127.0.0.1",
+    "httpbin.org"
+  ],
+  "min_entropy_bits_by_field": {
+    "any_field_named_*_token": 128,
+    "any_field_named_*_secret": 128,
+    "any_field_named_*_password": 80,
+    "any_field_named_*_key": 128,
+    "any_field_named_bearer": 128
+  }
+}

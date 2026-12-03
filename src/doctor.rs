@@ -21,7 +21,49 @@ use std::fmt;
 use std::path::Path;
 
 use crate::config::AppConfig;
-use crate::crypto::JwtSigner;
+use crate::crypto::{JwtSigner, KeyFingerprints};
+
+/// SHA-256 fingerprints of key material that must NEVER be loaded in a
+/// production or staging deployment. Each entry is `(fingerprint_hex,
+/// human-readable subject)`. Compared against the hex produced by
+/// `JwtSigner::fingerprints` — both the private-DER (PKCS#1) and the
+/// public-DER (SPKI) forms. If any loaded key matches, boot fails with
+/// `exit(78)` (sysexits `EX_CONFIG`). Pentest-readiness Tier-1.
+pub const BANNED_KEY_FINGERPRINTS: &[(&str, &str)] = &[
+    (
+        "df413f3f875fd5958abb5828a816817e16c293ac20f0ffb3838ddb27416ca20f",
+        "TIM test RSA private key (tests/fixtures/test-jwt-private.pem)",
+    ),
+    (
+        "8feb9a3763b4e3ffff42ffee6a92045ee4d47b4cddcc1d747dbd044ad40f65a3",
+        "TIM test RSA public key (tests/fixtures/test-jwt-private.pem pubkey DER)",
+    ),
+    (
+        "63fd502485151147751da4b101588c60f23e4d7cd59fe9408294d9aa4b05ca89",
+        "TIM test RSA private key (tests/fixtures/test-jwt-private-alt.pem)",
+    ),
+    (
+        "03704429634f00d716dc441355b58d699d07fe31c2d06f7dbeaa4a4ea2bea79e",
+        "TIM test RSA public key (alt pubkey DER)",
+    ),
+];
+
+/// Returns the list of banned-fingerprint hits for a loaded signer's
+/// fingerprint set. Each hit is `(kid, subject)` so the caller can log
+/// a clear message before failing boot.
+pub fn banned_fingerprint_hits(fps: &[KeyFingerprints]) -> Vec<(String, &'static str)> {
+    let mut hits = Vec::new();
+    for fp in fps {
+        for (banned_hex, subject) in BANNED_KEY_FINGERPRINTS {
+            if fp.private_der_sha256.eq_ignore_ascii_case(banned_hex)
+                || fp.public_der_sha256.eq_ignore_ascii_case(banned_hex)
+            {
+                hits.push((fp.kid.clone(), *subject));
+            }
+        }
+    }
+    hits
+}
 
 /// Severity of a single doctor check. Ordering matters for the exit-
 /// code decision: `Fail > Warn > Pass`.
@@ -168,14 +210,31 @@ pub fn run(config_path: Option<&Path>) -> Report {
         ));
     } else {
         match JwtSigner::load_from_pem(key_path, config.jwt.key_id.clone()) {
-            Ok(signer) => r.push(Check::pass(
-                "jwt.private_key",
-                format!(
-                    "parsed OK from {} (kid={})",
-                    key_path.display(),
-                    signer.kid()
-                ),
-            )),
+            Ok(signer) => {
+                r.push(Check::pass(
+                    "jwt.private_key",
+                    format!(
+                        "parsed OK from {} (kid={})",
+                        key_path.display(),
+                        signer.kid()
+                    ),
+                ));
+                // Pentest-readiness Tier-1: refuse boot if the signing
+                // key matches a hardcoded banned fingerprint (known
+                // test fixture). Checked here so operators see the
+                // `jwt.private_key` section fail cleanly; `main::serve`
+                // enforces exit(78) on the same signal.
+                let hits = banned_fingerprint_hits(&signer.fingerprints());
+                for (kid, subject) in hits {
+                    r.push(Check::fail(
+                        "jwt.private_key",
+                        format!(
+                            "BANNED key fingerprint — kid={kid} matches `{subject}`; \
+                             refusing to boot. Replace the key before deploying."
+                        ),
+                    ));
+                }
+            }
             Err(e) => r.push(Check::fail(
                 "jwt.private_key",
                 format!("parse from {}: {e}", key_path.display()),
@@ -488,5 +547,63 @@ mod tests {
     fn run_can_be_called_repeatedly() {
         let _ = run(None);
         let _ = run(None);
+    }
+
+    /// Pentest-readiness Tier-1 regression: if the signing key matches
+    /// a banned fingerprint (e.g. the committed test fixture), doctor
+    /// must emit a FAIL check so boot exits non-zero.
+    #[test]
+    fn banned_fingerprint_detects_test_fixture_private_key() {
+        // Load the committed test fixture — the private form must hit
+        // BANNED_KEY_FINGERPRINTS[0] and the public form must hit [1].
+        let pem = include_str!("../tests/fixtures/test-jwt-private.pem");
+        let signer = JwtSigner::from_pkcs8_pem(pem, "fixture-kid".into()).unwrap();
+        let hits = banned_fingerprint_hits(&signer.fingerprints());
+        assert!(
+            !hits.is_empty(),
+            "expected banned-fingerprint hit for committed test fixture; got none"
+        );
+        // Confirm both DER forms are pinned (private DER + public SPKI).
+        let subjects: Vec<&str> = hits.iter().map(|(_, s)| *s).collect();
+        assert!(
+            subjects
+                .iter()
+                .any(|s| s.contains("test-jwt-private.pem") && !s.contains("pubkey")),
+            "expected private-key fingerprint hit; got {:?}",
+            subjects
+        );
+    }
+
+    #[test]
+    fn banned_fingerprint_detects_alt_test_fixture() {
+        let pem = include_str!("../tests/fixtures/test-jwt-private-alt.pem");
+        let signer = JwtSigner::from_pkcs8_pem(pem, "fixture-alt-kid".into()).unwrap();
+        let hits = banned_fingerprint_hits(&signer.fingerprints());
+        assert!(
+            !hits.is_empty(),
+            "expected banned-fingerprint hit for committed alt test fixture"
+        );
+    }
+
+    #[test]
+    fn banned_fingerprint_none_for_freshly_generated_key() {
+        // Sanity check: a newly-generated 2048-bit key must not match
+        // any banned fingerprint. Guards against a future bug where the
+        // hex pinning accidentally matches anything.
+        use rsa::pkcs8::EncodePrivateKey;
+        use rsa::RsaPrivateKey;
+        let mut rng = rand::thread_rng();
+        let priv_key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+        let pem = priv_key
+            .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+            .unwrap()
+            .to_string();
+        let signer = JwtSigner::from_pkcs8_pem(&pem, "fresh-kid".into()).unwrap();
+        let hits = banned_fingerprint_hits(&signer.fingerprints());
+        assert!(
+            hits.is_empty(),
+            "freshly-generated key unexpectedly matched a banned fingerprint: {:?}",
+            hits
+        );
     }
 }

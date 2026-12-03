@@ -7,7 +7,7 @@ services:
     environment:
       POSTGRES_DB: tim
       POSTGRES_USER: tim
-      POSTGRES_PASSWORD: ${TIM_DATABASE_PASSWORD:-changeme}
+      POSTGRES_PASSWORD: ${TIM_DATABASE_PASSWORD:?TIM_DATABASE_PASSWORD is required}
     ports:
       - "5432:5432"
     volumes:
@@ -41,7 +41,7 @@ services:
     #   - ./migrations:/app/migrations:ro              # custom migrations
     environment:
       - RUST_LOG=info,tim=debug
-      - TIM_DATABASE_URL=postgres://tim:${TIM_DATABASE_PASSWORD:-changeme}@postgres:5432/tim
+      - TIM_DATABASE_URL=postgres://tim:${TIM_DATABASE_PASSWORD:?TIM_DATABASE_PASSWORD is required}@postgres:5432/tim
     restart: unless-stopped
     read_only: true
     tmpfs:

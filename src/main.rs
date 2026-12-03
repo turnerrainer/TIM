@@ -132,12 +132,20 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     // stream SIEM-friendly and prevent attacker-injected ESC bytes
     // from blending with server-emitted noise.
     use std::io::IsTerminal;
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    // Optional OTLP trace export (`OTEL_EXPORTER_OTLP_ENDPOINT`, see
+    // `tim::observability`). `None` when off; an absent layer leaves the
+    // log output exactly as with the plain `fmt()` subscriber.
+    let tracer_provider = tim::observability::init_provider_from_env();
+    tracing_subscriber::registry()
+        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_target(true)
+                .with_ansi(std::io::stderr().is_terminal()),
         )
-        .with_target(true)
-        .with_ansi(std::io::stderr().is_terminal())
+        .with(tracer_provider.as_ref().map(tim::observability::layer))
         .init();
 
     let config = AppConfig::load(config_path.as_deref()).context("failed to load config")?;
@@ -199,6 +207,57 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     };
     info!(kid = %signer.kid(), "loaded RSA signing key");
 
+    // Pentest-readiness Tier-1: banned-fingerprint pin. SHA-256 of
+    // every loaded key's DER (both PKCS#1 private + SPKI public) is
+    // checked against `doctor::BANNED_KEY_FINGERPRINTS`. Known test
+    // fixtures and any future compromised keys land there. On a hit we
+    // log an ERROR per offending kid and exit(78) (sysexits EX_CONFIG)
+    // — refusing to serve on a key that is public-by-design.
+    let hits = doctor::banned_fingerprint_hits(&signer.fingerprints());
+    if !hits.is_empty() {
+        for (kid, subject) in &hits {
+            tracing::error!(
+                kid = %kid,
+                subject = %subject,
+                "BANNED JWT signing key fingerprint — refusing to boot. Replace the key before deploying."
+            );
+        }
+        std::process::exit(78);
+    }
+
+    // Pentest-readiness Tier-1: shared fleet-wide BANNED-DEFAULTS
+    // preflight. Walks the resolved config JSON for placeholder /
+    // demo secrets, enforces TIM env-var rows (TIM_DATABASE_PASSWORD
+    // present + non-banned, TIM_ADMIN_TOKEN has ≥ 128 bits entropy),
+    // and fails boot when APP_ENV=prod|staging. In dev, findings are
+    // emitted as WARN only. See src/preflight/banned_defaults.rs.
+    let env_mode = tim::preflight::banned_defaults::EnvMode::from_env();
+    let cfg_json = serde_json::to_value(&config).context("serialize config for preflight scan")?;
+    let findings = tim::preflight::banned_defaults::run(&cfg_json, env_mode);
+    for f in &findings {
+        match f.kind {
+            tim::preflight::banned_defaults::Kind::Fatal => tracing::error!(
+                preflight.path = %f.path,
+                preflight.preview = %f.preview,
+                "preflight FATAL: {}",
+                f.message
+            ),
+            tim::preflight::banned_defaults::Kind::Warn => tracing::warn!(
+                preflight.path = %f.path,
+                preflight.preview = %f.preview,
+                "preflight WARN: {}",
+                f.message
+            ),
+        }
+    }
+    if tim::preflight::banned_defaults::has_fatal(&findings) {
+        tracing::error!(
+            env_mode = ?env_mode,
+            "preflight banned-defaults check failed; refusing to boot."
+        );
+        std::process::exit(78);
+    }
+
     let db_url = std::env::var(&config.database.url_env).with_context(|| {
         format!(
             "database URL env var `{}` is not set (see tim.yaml database.url_env)",
@@ -235,6 +294,39 @@ async fn serve(config_path: Option<PathBuf>) -> Result<()> {
     info!(%addr, "TIM listening");
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, router).await?;
+    if tracer_provider.is_some() {
+        // Export on: stop on SIGTERM / Ctrl-C after in-flight requests
+        // finish, then flush queued spans. Export off keeps the previous
+        // behaviour (no signal handler).
+        axum::serve(listener, router)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+        info!("shutdown signal received; flushing spans");
+        tim::observability::shutdown(tracer_provider);
+    } else {
+        axum::serve(listener, router).await?;
+    }
     Ok(())
+}
+
+/// Resolves on SIGTERM (container stop) or Ctrl-C.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
 }
