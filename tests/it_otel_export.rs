@@ -14,7 +14,6 @@
 //! `TIM_DATABASE_URL` (skipped otherwise, like the other `it_*` binaries).
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::http::{HeaderMap, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -28,14 +27,9 @@ use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde_json::{json, Value};
 use tim::{
-    config::{AppConfig, JwtConfig, ProviderConfig, TokenValidationConfig},
+    config::{AppConfig, ProviderConfig, TokenValidationConfig},
     crypto::JwtSigner,
-    db,
-    jwt::JwtService,
-    oauth2::{session::MemoryStore, ProviderRegistry},
     observability,
-    router::{build_router, AppState},
-    security::admin::AdminGate,
 };
 use tower::ServiceExt;
 use tracing_subscriber::layer::SubscriberExt;
@@ -102,15 +96,7 @@ async fn setup(provider_base: Option<&str>) -> Option<axum::Router> {
         eprintln!("SKIP: TIM_DATABASE_URL not set");
         return None;
     };
-    common::serialize_binary(&db_url).await;
-    let pool = db::connect(&db_url, &tim::config::DatabaseConfig::default())
-        .await
-        .ok()?;
-    db::run_migrations(&pool).await.ok()?;
-    sqlx::query("TRUNCATE TABLE auth.oauth_state, auth.session")
-        .execute(&pool)
-        .await
-        .ok()?;
+    let pool = common::connect_and_reset(&db_url).await?;
     std::env::set_var("OTEL_IT_CLIENT_ID", "tim-client");
     std::env::set_var("OTEL_IT_CLIENT_SECRET", "SECRET-MARKER-c1");
     let mut cfg = AppConfig::default();
@@ -138,25 +124,7 @@ async fn setup(provider_base: Option<&str>) -> Option<axum::Router> {
         cfg.oauth2.providers.insert("mock".into(), provider);
     }
     let signer = JwtSigner::from_pkcs8_pem(TEST_KEY, "otel-it".into()).ok()?;
-    let jwt = Arc::new(JwtService::new(
-        pool.clone(),
-        signer.clone(),
-        JwtConfig::default(),
-    ));
-    let providers = Arc::new(ProviderRegistry::from_config(&cfg.oauth2).await.ok()?);
-    let sessions = Arc::new(MemoryStore::new(Duration::from_secs(3600)));
-    let admin = AdminGate::from_config(&cfg.security).ok()?;
-    let state = AppState {
-        config: Arc::new(cfg.clone()),
-        db: pool,
-        signer: Arc::new(signer),
-        jwt,
-        providers,
-        sessions,
-        admin,
-        introspect_gate: tim::security::IntrospectionGate::default(),
-    };
-    Some(build_router(state, &cfg))
+    common::assemble_router(pool, &cfg, signer).await
 }
 
 async fn get(

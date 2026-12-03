@@ -3,9 +3,6 @@
 //! was still a bug. Uses `mockito` to stand up a mock IdP with a
 //! JWKS endpoint, a token endpoint, and a discovery document.
 
-use std::sync::Arc;
-use std::time::Duration;
-
 use axum::http::StatusCode;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -14,13 +11,8 @@ use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde_json::{json, Value};
 use tim::{
-    config::{AppConfig, JwtConfig, ProviderConfig, TokenValidationConfig},
+    config::{AppConfig, ProviderConfig, TokenValidationConfig},
     crypto::JwtSigner,
-    db,
-    jwt::JwtService,
-    oauth2::{session::MemoryStore, ProviderRegistry},
-    router::{build_router, AppState},
-    security::admin::AdminGate,
 };
 use tower::ServiceExt;
 
@@ -33,20 +25,7 @@ async fn setup_with_provider(server_url: &str) -> Option<axum::Router> {
         eprintln!("SKIP: TIM_DATABASE_URL not set");
         return None;
     };
-    common::serialize_binary(&db_url).await;
-    let pool = db::connect(
-        &db_url,
-        &tim::config::DatabaseConfig {
-            ..tim::config::DatabaseConfig::default()
-        },
-    )
-    .await
-    .ok()?;
-    db::run_migrations(&pool).await.ok()?;
-    sqlx::query("TRUNCATE TABLE auth.oauth_state, auth.session")
-        .execute(&pool)
-        .await
-        .ok()?;
+    let pool = common::connect_and_reset(&db_url).await?;
 
     // Provider needs env-set client id + secret.
     std::env::set_var("MOCK_IDP_CLIENT_ID", "tim-client");
@@ -78,25 +57,7 @@ async fn setup_with_provider(server_url: &str) -> Option<axum::Router> {
     cfg.oauth2.providers.insert("mock".into(), provider);
 
     let signer = JwtSigner::from_pkcs8_pem(TEST_KEY, "callback-it".into()).ok()?;
-    let jwt = Arc::new(JwtService::new(
-        pool.clone(),
-        signer.clone(),
-        JwtConfig::default(),
-    ));
-    let providers = Arc::new(ProviderRegistry::from_config(&cfg.oauth2).await.ok()?);
-    let sessions = Arc::new(MemoryStore::new(Duration::from_secs(3600)));
-    let admin = AdminGate::from_config(&cfg.security).ok()?;
-    let state = AppState {
-        config: Arc::new(cfg.clone()),
-        db: pool,
-        signer: Arc::new(signer),
-        jwt,
-        providers,
-        sessions,
-        admin,
-        introspect_gate: tim::security::IntrospectionGate::default(),
-    };
-    Some(build_router(state, &cfg))
+    common::assemble_router(pool, &cfg, signer).await
 }
 
 async fn get_json(router: &axum::Router, path: &str) -> (StatusCode, Value) {

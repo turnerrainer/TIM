@@ -10,6 +10,12 @@
 //! alive for the binary's lifetime; process exit closes the socket
 //! and Postgres releases the lock so the next binary can proceed.
 //!
+//! `connect_and_reset` + `assemble_router` are the shared router-test
+//! ritual: pool-and-migrate-and-truncate, then AppState assembly. Each
+//! per-binary `setup()` keeps the parts that genuinely vary (config
+//! tweaks, provider env vars, signer kid) and delegates the shared
+//! plumbing here.
+//!
 //! `log_capture` installs a process-global tracing subscriber whose
 //! output is a shared `Vec<u8>`. Tests inspect it to verify per-request
 //! access log lines are emitted (§1.2) and that attacker-controlled
@@ -18,7 +24,10 @@
 #[allow(dead_code)] // used only by log-hygiene test binaries
 pub mod log_capture;
 
-use sqlx::{Connection, PgConnection};
+use std::sync::Arc;
+use std::time::Duration;
+
+use sqlx::{Connection, PgConnection, PgPool};
 use tokio::sync::OnceCell;
 
 // Arbitrary int64 lock ID shared by every test binary. ASCII for
@@ -45,4 +54,60 @@ pub async fn serialize_binary(db_url: &str) {
             conn
         })
         .await;
+}
+
+/// Hold the cross-binary advisory lock, open a pool against `db_url`,
+/// run migrations, and truncate the two state tables router tests
+/// share. Returns `None` to let callers skip a run when no database
+/// is configured.
+#[allow(dead_code)] // not every test binary builds a router
+pub async fn connect_and_reset(db_url: &str) -> Option<PgPool> {
+    serialize_binary(db_url).await;
+    let pool = tim::db::connect(db_url, &tim::config::DatabaseConfig::default())
+        .await
+        .ok()?;
+    tim::db::run_migrations(&pool).await.ok()?;
+    sqlx::query("TRUNCATE TABLE auth.oauth_state, auth.session")
+        .execute(&pool)
+        .await
+        .ok()?;
+    Some(pool)
+}
+
+/// Assemble the router from `cfg`, `pool` and `signer`. The `AppState`
+/// field ritual (JwtService, ProviderRegistry, in-memory session
+/// store, AdminGate, default introspection gate) lives here; per-test
+/// `setup()` keeps the config tweaks and env wiring that actually
+/// vary between binaries.
+#[allow(dead_code)] // not every test binary builds a router
+pub async fn assemble_router(
+    pool: PgPool,
+    cfg: &tim::config::AppConfig,
+    signer: tim::crypto::JwtSigner,
+) -> Option<axum::Router> {
+    let jwt = Arc::new(tim::jwt::JwtService::new(
+        pool.clone(),
+        signer.clone(),
+        tim::config::JwtConfig::default(),
+    ));
+    let providers = Arc::new(
+        tim::oauth2::ProviderRegistry::from_config(&cfg.oauth2)
+            .await
+            .ok()?,
+    );
+    let sessions = Arc::new(tim::oauth2::session::MemoryStore::new(Duration::from_secs(
+        3600,
+    )));
+    let admin = tim::security::admin::AdminGate::from_config(&cfg.security).ok()?;
+    let state = tim::router::AppState {
+        config: Arc::new(cfg.clone()),
+        db: pool,
+        signer: Arc::new(signer),
+        jwt,
+        providers,
+        sessions,
+        admin,
+        introspect_gate: tim::security::IntrospectionGate::default(),
+    };
+    Some(tim::router::build_router(state, cfg))
 }
