@@ -7,105 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.7.0-alpha] - 2026-12-03
-
-Trivy-gate recovery release: v0.6.0-alpha's publish succeeded at
-`Build and push (multi-arch)` but failed at `Trivy vulnerability
-scan (linux/amd64 layer)` on `CVE-2026-84782`, so the images
-were pushed but no GitHub release was cut and no cosign
-signature was attached. v0.7.0-alpha rebuilds with a
-security-patched libssl3 overlay so the full publish pipeline
-(scan + release + sign) runs clean.
-
-No wire-behaviour changes from v0.6.0-alpha. No **Upgrading**
-section needed. Operators on `0.6.0-alpha`: pull `0.7.0-alpha`
-to get the signed / release-noted image with the patched
-libssl3.
-
-### Security
-
-- **CVE-2026-84782 (libssl3, HIGH) — closed via Dockerfile
-  overlay.** Stock `gcr.io/distroless/cc-debian12:nonroot`
-  ships `libssl3 3.0.20-1~deb12u2`; the fix is in
-  `3.0.22-1~deb12u2+` (openssl: DTLS handshake retransmission
-  information disclosure). Google has not yet rolled the
-  distroless base to include it. TIM's TLS stack is
-  `reqwest + native-tls + libssl3` over TCP; TIM never opens a
-  UDP socket, never speaks DTLS, so the CVE is not reachable in
-  practice (`grep -rn -i dtls src/ Cargo.toml Cargo.lock` is
-  empty). Rather than carry a `.trivyignore` that would obscure
-  the daily `security` scan's output, the Dockerfile now
-  overlays the patched `libssl.so.3` + `libcrypto.so.3`
-  (and the matching `/var/lib/dpkg/status.d/libssl3` metadata so
-  scanners see the fixed version) from `debian:12-slim`'s
-  security archive onto the distroless runtime stage. Multi-arch
-  (`--platform=$TARGETPLATFORM` on both overlay + final stages);
-  CI builds patched images for `linux/amd64` + `linux/arm64`.
-  Trivy 0.70.0 locally confirms 0 findings on the built image.
-
-## [0.6.0-alpha] - 2026-12-03
-
-PR #66 (TARA/GovSSO signing-key rotation survival) + a hotfix for
-the Docker build that broke `publish.yml` on the v0.5.0-alpha tag,
-so v0.6.0-alpha is the first release to actually ship a container
-image after the v0.5.0-alpha roll.
-
-No operator-visible breaking changes — no `Upgrading from
-0.5.0-alpha` section. If you deploy from a tagged container image,
-upgrade to `0.6.0-alpha`; there is no `0.5.0-alpha` image on
-ghcr.io or docker.io (the build failed, see "Fixed" below).
-
-### Added
-
-- Observability: `tracing::info!` event on each forced JWKS
-  refresh (`tim.operation = "jwks.refresh"`, carries the
-  `jwks_uri`), so SIEM / Grafana can key on "provider rotated its
-  signing key today" without scraping access logs. `DEBUG` when
-  the 60 s rate limit short-circuits a second attempt, so
-  refresh-churn (e.g. attacker spraying tokens with random `kid`
-  values) is diagnosable without flipping the signal stream. Log
-  contract pinned by `tests/security_jwks_refresh_log.rs` — both
-  the INFO level + `tim.operation` tag and the DEBUG rate-limit
-  line are regression-tested against being silently dropped.
-
-### Fixed
-
-- **ID-token verification survives provider signing-key rotation.**
-  TIM now refetches the provider JWKS when a token carries a `kid`
-  missing from the cached set (rate-limited to one forced refetch
-  per `jwks_uri` per 60 s; failed attempts count towards the
-  window to prevent DoS via tokens with random `kid` values).
-  Before the fix, a TARA/GovSSO key rotation rejected every login
-  with `id_token kid "<new>" not in JWKS` until the
-  `cache_ttl_seconds` cache expired (default 3600 s). TARA and
-  GovSSO announced key rotations may happen in the first half of
-  December 2026, sometimes without prior notice, making this
-  urgent. Covered by new integration test
-  `callback_survives_provider_signing_key_rotation` (seam between
-  `idtoken::verify` and `JwksCache::refresh`) and unit tests
-  `refresh_replaces_cached_set_and_is_rate_limited` +
-  `refresh_failure_still_consumes_the_rate_limit_slot`. Closes #67.
-- **Container build on release tags.** Dockerfile now
-  `COPY preflight ./preflight` so the builder stage can resolve
-  `src/preflight/banned_defaults.rs`'s `include_str!(
-  "../../preflight/banned-defaults.json")`. The missing copy
-  silently broke every `cargo build --release` inside the
-  container after the pentest-readiness Tier-1 commits landed;
-  `publish.yml` on the v0.5.0-alpha tag failed at build and no
-  image was pushed. Local `cargo build` and `cargo test` always
-  worked because the host source tree had the file.
-
 ## [0.5.0-alpha] - 2026-12-03
 
-PR #59 (optional OTLP trace export) lands alongside the first batch
-of pentest-readiness Tier-1 hardening (preflight banned-defaults
-scan, JWT signing-key banned-fingerprint pin, session cookie
-`SameSite=Strict`, `docker-compose` fail-closed on
-`TIM_DATABASE_PASSWORD`, plus the daily `security` CI workflow
-turned green again).
-
+Three batched changes shipped together (PR #59 OTLP trace export +
+PR #66 JWKS rotation survival + pentest-readiness Tier-1 batch).
 Two of the Tier-1 fixes are **operator-visible breaking changes** —
 see "Upgrading from 0.4.1-alpha" below.
+
+v0.5.0-alpha and v0.6.0-alpha tags were cut earlier today as
+failed-publish attempts (Dockerfile missing `COPY preflight` in
+the first case, Trivy HIGH on `CVE-2026-84782` libssl3 in the
+second) before all three fixes converged on this tag; a
+v0.7.0-alpha attempt also ran under the wrong version number.
+Those three tags, their partial container-image artefacts, and
+the failed GitHub release have all been purged. v0.5.0-alpha
+below is the first release since v0.4.1-alpha that ships a
+signed + released container image.
 
 ### Upgrading from 0.4.1-alpha
 
@@ -180,6 +97,16 @@ network.
   - With export on, SIGTERM / Ctrl-C stops TIM gracefully and flushes
     queued spans. An unreachable collector does not affect requests.
   - See `book/src/observability.md`.
+- Observability: `tracing::info!` event on each forced JWKS refresh
+  (`tim.operation = "jwks.refresh"`, carries the `jwks_uri`), so SIEM
+  / Grafana can key on "provider rotated its signing key today"
+  without scraping access logs. `DEBUG` when the 60 s rate limit
+  short-circuits a second attempt, so refresh-churn (e.g. attacker
+  spraying tokens with random `kid` values) is diagnosable without
+  flipping the signal stream. Log contract pinned by
+  `tests/security_jwks_refresh_log.rs` — both the INFO level +
+  `tim.operation` tag and the DEBUG rate-limit line are
+  regression-tested against being silently dropped.
 
 ### Changed
 
@@ -194,6 +121,30 @@ network.
 
 ### Fixed
 
+- **ID-token verification survives provider signing-key rotation**
+  (PR #66, @sviljus). TIM now refetches the provider JWKS when a
+  token carries a `kid` missing from the cached set (rate-limited
+  to one forced refetch per `jwks_uri` per 60 s; failed attempts
+  count towards the window to prevent DoS via tokens with random
+  `kid` values). Before the fix, a TARA/GovSSO key rotation
+  rejected every login with `id_token kid "<new>" not in JWKS`
+  until the `cache_ttl_seconds` cache expired (default 3600 s).
+  TARA and GovSSO announced key rotations may happen in the first
+  half of December 2026, sometimes without prior notice, making
+  this urgent. Covered by new integration test
+  `callback_survives_provider_signing_key_rotation` (seam between
+  `idtoken::verify` and `JwksCache::refresh`) and unit tests
+  `refresh_replaces_cached_set_and_is_rate_limited` +
+  `refresh_failure_still_consumes_the_rate_limit_slot`. Closes #67.
+- **Container build**: Dockerfile now `COPY preflight ./preflight`
+  so the builder stage can resolve
+  `src/preflight/banned_defaults.rs`'s
+  `include_str!("../../preflight/banned-defaults.json")`. The
+  missing copy silently broke every `cargo build --release`
+  inside the container after the pentest-readiness Tier-1
+  commits landed; the initial v0.5.0-alpha publish attempt
+  failed at build. Local `cargo build` and `cargo test` always
+  worked because the host source tree had the file.
 - Allow `clippy::double_must_use` in `Cargo.toml [lints.clippy]`.
   Rust 1.99.0's new lint flags `async fn` inside `#[async_trait]`
   blocks (the macro layers its own `#[must_use]` on top of an
@@ -205,6 +156,23 @@ network.
 
 ### Security
 
+- **CVE-2026-84782 (libssl3, HIGH) — closed via Dockerfile overlay.**
+  Stock `gcr.io/distroless/cc-debian12:nonroot` ships
+  `libssl3 3.0.20-1~deb12u2`; the fix is in `3.0.22-1~deb12u2+`
+  (openssl: DTLS handshake retransmission information disclosure).
+  Google has not yet rolled the distroless base to include it.
+  TIM's TLS stack is `reqwest + native-tls + libssl3` over TCP;
+  TIM never opens a UDP socket, never speaks DTLS, so the CVE is
+  not reachable in practice (`grep -rn -i dtls src/ Cargo.toml
+  Cargo.lock` is empty). Rather than carry a `.trivyignore` that
+  would obscure the daily `security` scan's output, the Dockerfile
+  now overlays the patched `libssl.so.3` + `libcrypto.so.3` (and
+  the matching `/var/lib/dpkg/status.d/libssl3` metadata so
+  scanners see the fixed version) from `debian:12-slim`'s security
+  archive onto the distroless runtime stage. Multi-arch
+  (`--platform=$TARGETPLATFORM` on both overlay + final stages);
+  CI builds patched images for `linux/amd64` + `linux/arm64`.
+  Trivy 0.70.0 locally confirms 0 findings on the built image.
 - New `src/preflight/banned_defaults.rs` module wired into `tim serve`
   after config load + after the JWT fingerprint-pin check. Loads the
   fleet-wide `preflight/banned-defaults.json` registry at build time
@@ -1065,9 +1033,7 @@ covering the endpoints enumerated in the design document.
   `no-new-privileges`, tmpfs `/tmp`, resource limits, healthcheck.
 - `deny.toml` + `.cargo/audit.toml`.
 
-[Unreleased]: https://github.com/turnerrainer/TIM/compare/v0.7.0-alpha...HEAD
-[0.7.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.6.0-alpha...v0.7.0-alpha
-[0.6.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.5.0-alpha...v0.6.0-alpha
+[Unreleased]: https://github.com/turnerrainer/TIM/compare/v0.5.0-alpha...HEAD
 [0.5.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.4.1-alpha...v0.5.0-alpha
 [0.4.1-alpha]: https://github.com/turnerrainer/TIM/compare/v0.4.0-alpha...v0.4.1-alpha
 [0.4.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.3.0-alpha...v0.4.0-alpha
