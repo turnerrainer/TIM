@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0-alpha] - 2026-12-03
+
+PR #66 (TARA/GovSSO signing-key rotation survival) + a hotfix for
+the Docker build that broke `publish.yml` on the v0.5.0-alpha tag,
+so v0.6.0-alpha is the first release to actually ship a container
+image after the v0.5.0-alpha roll.
+
+No operator-visible breaking changes — no `Upgrading from
+0.5.0-alpha` section. If you deploy from a tagged container image,
+upgrade to `0.6.0-alpha`; there is no `0.5.0-alpha` image on
+ghcr.io or docker.io (the build failed, see "Fixed" below).
+
+### Added
+
+- Observability: `tracing::info!` event on each forced JWKS
+  refresh (`tim.operation = "jwks.refresh"`, carries the
+  `jwks_uri`), so SIEM / Grafana can key on "provider rotated its
+  signing key today" without scraping access logs. `DEBUG` when
+  the 60 s rate limit short-circuits a second attempt, so
+  refresh-churn (e.g. attacker spraying tokens with random `kid`
+  values) is diagnosable without flipping the signal stream. Log
+  contract pinned by `tests/security_jwks_refresh_log.rs` — both
+  the INFO level + `tim.operation` tag and the DEBUG rate-limit
+  line are regression-tested against being silently dropped.
+
+### Fixed
+
+- **ID-token verification survives provider signing-key rotation.**
+  TIM now refetches the provider JWKS when a token carries a `kid`
+  missing from the cached set (rate-limited to one forced refetch
+  per `jwks_uri` per 60 s; failed attempts count towards the
+  window to prevent DoS via tokens with random `kid` values).
+  Before the fix, a TARA/GovSSO key rotation rejected every login
+  with `id_token kid "<new>" not in JWKS` until the
+  `cache_ttl_seconds` cache expired (default 3600 s). TARA and
+  GovSSO announced key rotations may happen in the first half of
+  December 2026, sometimes without prior notice, making this
+  urgent. Covered by new integration test
+  `callback_survives_provider_signing_key_rotation` (seam between
+  `idtoken::verify` and `JwksCache::refresh`) and unit tests
+  `refresh_replaces_cached_set_and_is_rate_limited` +
+  `refresh_failure_still_consumes_the_rate_limit_slot`. Closes #67.
+- **Container build on release tags.** Dockerfile now
+  `COPY preflight ./preflight` so the builder stage can resolve
+  `src/preflight/banned_defaults.rs`'s `include_str!(
+  "../../preflight/banned-defaults.json")`. The missing copy
+  silently broke every `cargo build --release` inside the
+  container after the pentest-readiness Tier-1 commits landed;
+  `publish.yml` on the v0.5.0-alpha tag failed at build and no
+  image was pushed. Local `cargo build` and `cargo test` always
+  worked because the host source tree had the file.
+
 ## [0.5.0-alpha] - 2026-12-03
 
 PR #59 (optional OTLP trace export) lands alongside the first batch
@@ -977,7 +1029,8 @@ covering the endpoints enumerated in the design document.
   `no-new-privileges`, tmpfs `/tmp`, resource limits, healthcheck.
 - `deny.toml` + `.cargo/audit.toml`.
 
-[Unreleased]: https://github.com/turnerrainer/TIM/compare/v0.5.0-alpha...HEAD
+[Unreleased]: https://github.com/turnerrainer/TIM/compare/v0.6.0-alpha...HEAD
+[0.6.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.5.0-alpha...v0.6.0-alpha
 [0.5.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.4.1-alpha...v0.5.0-alpha
 [0.4.1-alpha]: https://github.com/turnerrainer/TIM/compare/v0.4.0-alpha...v0.4.1-alpha
 [0.4.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.3.0-alpha...v0.4.0-alpha

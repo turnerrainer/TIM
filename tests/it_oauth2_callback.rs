@@ -480,3 +480,174 @@ async fn callback_bubbles_idp_error_param() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "access_denied");
 }
+
+/// PR #66 regression pin: the end-to-end callback path survives a
+/// provider signing-key rotation.
+///
+/// Before the fix, the IdP's new `kid` was absent from the cached
+/// JWKS, verify returned `id_token kid "<new>" not in JWKS`, and
+/// every login failed until `cache_ttl_seconds` elapsed (default
+/// 3600 s). Behaviour this test asserts:
+///
+/// 1. Login A primes the JWKS cache with the IdP's current key.
+/// 2. The IdP rotates — serves a new JWKS and signs the next
+///    id_token with a new kid.
+/// 3. Login B observes an unknown kid, `JwksCache::refresh` fires,
+///    the new JWKS replaces the cached one, verify succeeds.
+///
+/// The second `/jwks` mock has `.expect(1)` so the test fails
+/// loudly if `refresh` does not actually fetch during Login B.
+#[tokio::test]
+async fn callback_survives_provider_signing_key_rotation() {
+    let mut server = mockito::Server::new_async().await;
+    let base = server.url();
+    let (_sk_old, pk_old, pem_old) = generate_idp_keypair();
+    let (_sk_new, pk_new, pem_new) = generate_idp_keypair();
+    let kid_old = "idp-kid-pre-rotate";
+    let kid_new = "idp-kid-post-rotate";
+
+    // Discovery is the same across both logins.
+    let discovery_body = json!({
+        "issuer": base.clone(),
+        "authorization_endpoint": format!("{base}/authorize"),
+        "token_endpoint": format!("{base}/token"),
+        "jwks_uri": format!("{base}/jwks"),
+        "grant_types_supported": ["authorization_code"],
+        "response_types_supported": ["code"],
+    })
+    .to_string();
+    let _m_disc = server
+        .mock("GET", "/.well-known/openid-configuration")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(&discovery_body)
+        .expect_at_least(1)
+        .create_async()
+        .await;
+
+    // JWKS phase 1: serves the pre-rotation key exactly once. TIM
+    // caches the body after this call; a second cache miss would
+    // mean our fix fired for the wrong reason.
+    let jwks_old = json!({ "keys": [ jwk_from_public(&pk_old, kid_old) ] }).to_string();
+    let m_jwks_old = server
+        .mock("GET", "/jwks")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(&jwks_old)
+        .expect(1)
+        .create_async()
+        .await;
+
+    let Some(router) = setup_with_provider(&base).await else {
+        return;
+    };
+
+    // Login A — prime the JWKS cache with the pre-rotation key.
+    let (_, body_a) = get_json(&router, "/auth/login/mock").await;
+    let state_a = body_a["state"].as_str().unwrap().to_string();
+    let db_url = std::env::var("TIM_DATABASE_URL").unwrap();
+    let pool = sqlx::PgPool::connect(&db_url).await.unwrap();
+    let (nonce_a,): (String,) =
+        sqlx::query_as("SELECT nonce FROM auth.oauth_state WHERE state = $1")
+            .bind(&state_a)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let claims_a = json!({
+        "iss": base.clone(),
+        "sub": "user-pre-rotate",
+        "aud": "tim-client",
+        "exp": now + 300,
+        "iat": now,
+        "nonce": nonce_a,
+        "email": "pre@example.com",
+    });
+    let id_token_a = sign_id_token(&pem_old, &claims_a, kid_old);
+    let token_body_a = json!({
+        "access_token": "opaque-a",
+        "id_token": id_token_a,
+        "token_type": "Bearer",
+        "expires_in": 3600,
+    })
+    .to_string();
+    let m_tok_a = server
+        .mock("POST", "/token")
+        .with_status(200)
+        .with_body(&token_body_a)
+        .expect(1)
+        .create_async()
+        .await;
+    let (s, body) = get_json(
+        &router,
+        &format!("/auth/callback/mock?code=code-a&state={state_a}"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "login A: {body:?}");
+    assert_eq!(body["user_profile"]["user_id"], "user-pre-rotate");
+    m_tok_a.assert_async().await;
+    m_jwks_old.assert_async().await;
+
+    // --- IdP rotates its signing key ---
+    //
+    // From here on /jwks must serve the new key set; the token
+    // endpoint issues a fresh id_token signed by the new key with
+    // the new kid.
+    let jwks_new = json!({ "keys": [ jwk_from_public(&pk_new, kid_new) ] }).to_string();
+    let m_jwks_new = server
+        .mock("GET", "/jwks")
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(&jwks_new)
+        .expect(1)
+        .create_async()
+        .await;
+
+    // Login B — same provider, token now signed by the rotated key.
+    let (_, body_b) = get_json(&router, "/auth/login/mock").await;
+    let state_b = body_b["state"].as_str().unwrap().to_string();
+    let (nonce_b,): (String,) =
+        sqlx::query_as("SELECT nonce FROM auth.oauth_state WHERE state = $1")
+            .bind(&state_b)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let claims_b = json!({
+        "iss": base.clone(),
+        "sub": "user-post-rotate",
+        "aud": "tim-client",
+        "exp": now + 300,
+        "iat": now,
+        "nonce": nonce_b,
+        "email": "post@example.com",
+    });
+    let id_token_b = sign_id_token(&pem_new, &claims_b, kid_new);
+    let token_body_b = json!({
+        "access_token": "opaque-b",
+        "id_token": id_token_b,
+        "token_type": "Bearer",
+        "expires_in": 3600,
+    })
+    .to_string();
+    let _m_tok_b = server
+        .mock("POST", "/token")
+        .with_status(200)
+        .with_body(&token_body_b)
+        .expect(1)
+        .create_async()
+        .await;
+    let (s, body) = get_json(
+        &router,
+        &format!("/auth/callback/mock?code=code-b&state={state_b}"),
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::OK,
+        "login B after rotation (should trigger JwksCache::refresh): {body:?}"
+    );
+    assert_eq!(body["user_profile"]["user_id"], "user-post-rotate");
+    assert_eq!(body["user_profile"]["email"], "post@example.com");
+    // The forced-refresh path actually hit the IdP's /jwks endpoint.
+    m_jwks_new.assert_async().await;
+}
