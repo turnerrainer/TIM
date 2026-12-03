@@ -7,9 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0-alpha] - 2026-12-03
+
+PR #59 (optional OTLP trace export) lands alongside the first batch
+of pentest-readiness Tier-1 hardening (preflight banned-defaults
+scan, JWT signing-key banned-fingerprint pin, session cookie
+`SameSite=Strict`, `docker-compose` fail-closed on
+`TIM_DATABASE_PASSWORD`, plus the daily `security` CI workflow
+turned green again).
+
+Two of the Tier-1 fixes are **operator-visible breaking changes** —
+see "Upgrading from 0.4.1-alpha" below.
+
+### Upgrading from 0.4.1-alpha
+
+**Session + custom-JWT Set-Cookie: `SameSite=Lax` → `SameSite=Strict`.**
+TIM has no legitimate cross-site POST flow, so Strict is safe for
+TIM itself. Browsers will drop the session cookie on top-navigation
+POSTs originating from another site; if you have an external
+integration that relied on the Lax default (e.g. a third-party
+redirect flow that does a form POST back to TIM carrying the
+session cookie), re-examine it. The fix closes a top-nav CSRF
+variant Lax permits on form submits (deep-dive H-2 / PATTERNS.md §1).
+
+**`docker-compose.yml` no longer defaults `TIM_DATABASE_PASSWORD`
+to `changeme`.** Both references now use
+`${TIM_DATABASE_PASSWORD:?...}` fail-closed substitution.
+`docker compose up` exits with a clear error if the variable is
+unset. Export it (or add it to a `.env` file) before
+`docker compose up` (deep-dive A-2):
+
+```
+export TIM_DATABASE_PASSWORD=<strong-secret>
+docker compose up -d
+```
+
+**New `tim doctor` FAIL on test-fixture signing keys.** Doctor +
+`tim serve` now SHA-256-fingerprint every loaded JWT signing
+keypair and compare against `doctor::BANNED_KEY_FINGERPRINTS`. The
+four fixture keys under `tests/fixtures/test-jwt-private*.pem`
+are pinned; on a hit, `tim serve` logs an ERROR per kid and exits
+78 (`EX_CONFIG`). Only affects deployments that accidentally point
+at one of the committed test keys — generate a fresh RSA key
+instead.
+
+**New preflight banned-defaults scan.** `tim serve` walks the
+resolved config JSON for placeholder / demo secrets under
+secret-shaped field names, enforces the TIM env rows
+(`TIM_DATABASE_PASSWORD` must be set + non-banned,
+`TIM_ADMIN_TOKEN` ≥ 128 bits entropy). Policy respects `APP_ENV`:
+`prod` / `staging` → Fatal (exit 78), `dev` / unset → Warn-only.
+Prod/staging operators should audit their config before upgrade;
+`tim doctor` surfaces the same findings without touching the
+network.
+
+**New container image tag.** Pull
+`ghcr.io/turnerrainer/tim:0.5.0-alpha` (or
+`docker.io/turnerrainer/tim:0.5.0-alpha`). The runtime is still
+`gcr.io/distroless/cc-debian12:nonroot` from 0.4.1-alpha — no
+`FROM`-base migration needed.
+
 ### Added
 
-- **Optional OTLP trace export.** Off unless
+- **Optional OTLP trace export** (PR #59). Off unless
   `OTEL_EXPORTER_OTLP_ENDPOINT` is set; with it unset, behaviour,
   outbound requests and log output are unchanged. Works with any
   OpenTelemetry collector or OTLP-compatible backend.
@@ -33,43 +93,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     queued spans. An unreachable collector does not affect requests.
   - See `book/src/observability.md`.
 
-### Security
+### Changed
 
-- New `src/preflight/banned_defaults.rs` module wired into `tim serve`
-  after config load + after the JWT fingerprint-pin check. Loads the
-  fleet-wide `preflight/banned-defaults.json` registry at build time
-  (`include_str!`), walks the resolved config JSON for placeholder /
-  demo secrets under secret-shaped field names, and enforces the TIM
-  env rows: `TIM_DATABASE_PASSWORD` must be set + non-banned,
-  `TIM_ADMIN_TOKEN` must have ≥ 128 bits entropy. Policy respects
-  `APP_ENV`: `prod` / `staging` → Fatal (exit 78), `dev` / unset →
-  Warn-only. Skips env-var-shaped leaf values (TIM config carries
-  env-var references under paths ending in `_env`). Pentest-readiness
-  Tier-1 (startup-guard SPEC.md).
 - **BREAKING** (operator-visible): session + custom-JWT Set-Cookie now
-  declares `SameSite=Strict` (was `Lax`). TIM has no legitimate cross-
-  site POST flow, so Strict is safe and closes a top-nav CSRF variant
-  that Lax permits on form submits. Addresses deep-dive finding H-2
-  / PATTERNS.md §1. Updated existing `it_legacy_compat` assertion and
-  added a `build_cookie` unit test. Pentest-readiness Tier-1.
-- Doctor + `tim serve` now compute SHA-256 fingerprints of every loaded
-  JWT signing keypair (PKCS#1 private DER + SPKI public DER) and
-  compare against `doctor::BANNED_KEY_FINGERPRINTS`. The four fixtures
-  under `tests/fixtures/test-jwt-private*.pem` are pinned. On a hit,
-  `tim serve` logs an ERROR per kid and exits with code 78
-  (sysexits `EX_CONFIG`); `tim doctor` emits a FAIL check in the
-  `jwt.private_key` section. Prevents a committed test key from being
-  deployed as the signing key. Pentest-readiness Tier-1.
-- `.gitignore` now excludes `docker-compose.override.yml`. The file
-  is local-dev-only (ships a test admin token + null session key).
-  New `docker-compose.override.yml.example` documents the expected
-  shape with `<SET-ME>` placeholders and a prominent "LOCAL DEV ONLY"
-  header. Pentest-readiness Tier-1 (deep-dive A-1 / D-1).
+  declares `SameSite=Strict` (was `Lax`). Addresses deep-dive finding
+  H-2 / PATTERNS.md §1. Updated existing `it_legacy_compat` assertion
+  and added a `build_cookie` unit test. Pentest-readiness Tier-1.
 - **BREAKING** (operator action): `docker-compose.yml` no longer
   defaults `TIM_DATABASE_PASSWORD` to `changeme`. Both occurrences
-  (lines 10, 44) now use `${TIM_DATABASE_PASSWORD:?...}` fail-closed
-  substitution. `docker compose up` exits with a clear error if the
-  variable is unset. Pentest-readiness Tier-1 (deep-dive A-2).
+  now use `${TIM_DATABASE_PASSWORD:?...}` fail-closed substitution.
+  Pentest-readiness Tier-1 (deep-dive A-2).
 
 ### Fixed
 
@@ -84,6 +117,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- New `src/preflight/banned_defaults.rs` module wired into `tim serve`
+  after config load + after the JWT fingerprint-pin check. Loads the
+  fleet-wide `preflight/banned-defaults.json` registry at build time
+  (`include_str!`), walks the resolved config JSON for placeholder /
+  demo secrets under secret-shaped field names, and enforces the TIM
+  env rows (`TIM_DATABASE_PASSWORD` must be set + non-banned,
+  `TIM_ADMIN_TOKEN` ≥ 128 bits entropy). Policy respects `APP_ENV`:
+  `prod` / `staging` → Fatal (exit 78), `dev` / unset → Warn-only.
+  Skips env-var-shaped leaf values (TIM config carries env-var
+  references under paths ending in `_env`). Pentest-readiness
+  Tier-1 (startup-guard SPEC.md).
+- Doctor + `tim serve` now compute SHA-256 fingerprints of every loaded
+  JWT signing keypair (PKCS#1 private DER + SPKI public DER) and
+  compare against `doctor::BANNED_KEY_FINGERPRINTS`. The four fixtures
+  under `tests/fixtures/test-jwt-private*.pem` are pinned. On a hit,
+  `tim serve` logs an ERROR per kid and exits with code 78
+  (sysexits `EX_CONFIG`); `tim doctor` emits a FAIL check in the
+  `jwt.private_key` section. Prevents a committed test key from being
+  deployed as the signing key. Pentest-readiness Tier-1.
+- `.gitignore` now excludes `docker-compose.override.yml`. The file
+  is local-dev-only (ships a test admin token + null session key).
+  New `docker-compose.override.yml.example` documents the expected
+  shape with `<SET-ME>` placeholders and a prominent "LOCAL DEV ONLY"
+  header. Pentest-readiness Tier-1 (deep-dive A-1 / D-1).
 - Suppress `RUSTSEC-2024-0449` (unmaintained `unsafe-libyaml`) in
   `.cargo/audit.toml` and `deny.toml` with rationale + review date.
   Pulled in only as a transitive dep of `serde_yaml_ng`, which parses
@@ -93,7 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Update `tokio` 1.53.1 → 1.54.1 (`RUSTSEC-2026-0386`, `AsyncFd::new`
   I/O-safety unsoundness) and the dev-only `rustix` 1.1.4 → 1.1.6
   (`RUSTSEC-2026-0486`, xattr zero-length buffer unsoundness) via
-  `Cargo.lock`. Lockfile-only; no `Cargo.toml` change.
+  `Cargo.lock`. Also bumps `pin-project-lite` 0.2.17 → 0.2.19 off
+  a yanked release. Lockfile-only; no `Cargo.toml` change.
 - Suppress `RUSTSEC-2026-0459` (`libsqlite3-sys` bundled-SQLite
   uninitialised-memory disclosure) in `.cargo/audit.toml` and
   `deny.toml` with rationale + review date. The crate is present in
@@ -919,7 +977,8 @@ covering the endpoints enumerated in the design document.
   `no-new-privileges`, tmpfs `/tmp`, resource limits, healthcheck.
 - `deny.toml` + `.cargo/audit.toml`.
 
-[Unreleased]: https://github.com/turnerrainer/TIM/compare/v0.4.1-alpha...HEAD
+[Unreleased]: https://github.com/turnerrainer/TIM/compare/v0.5.0-alpha...HEAD
+[0.5.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.4.1-alpha...v0.5.0-alpha
 [0.4.1-alpha]: https://github.com/turnerrainer/TIM/compare/v0.4.0-alpha...v0.4.1-alpha
 [0.4.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.3.0-alpha...v0.4.0-alpha
 [0.3.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.2.1-alpha...v0.3.0-alpha
