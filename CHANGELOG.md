@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0-alpha] - 2026-12-03
+
+Trivy-gate recovery release: v0.6.0-alpha's publish succeeded at
+`Build and push (multi-arch)` but failed at `Trivy vulnerability
+scan (linux/amd64 layer)` on `CVE-2026-84782`, so the images
+were pushed but no GitHub release was cut and no cosign
+signature was attached. v0.7.0-alpha rebuilds with a
+security-patched libssl3 overlay so the full publish pipeline
+(scan + release + sign) runs clean.
+
+No wire-behaviour changes from v0.6.0-alpha. No **Upgrading**
+section needed. Operators on `0.6.0-alpha`: pull `0.7.0-alpha`
+to get the signed / release-noted image with the patched
+libssl3.
+
+### Security
+
+- **CVE-2026-84782 (libssl3, HIGH) — closed via Dockerfile
+  overlay.** Stock `gcr.io/distroless/cc-debian12:nonroot`
+  ships `libssl3 3.0.20-1~deb12u2`; the fix is in
+  `3.0.22-1~deb12u2+` (openssl: DTLS handshake retransmission
+  information disclosure). Google has not yet rolled the
+  distroless base to include it. TIM's TLS stack is
+  `reqwest + native-tls + libssl3` over TCP; TIM never opens a
+  UDP socket, never speaks DTLS, so the CVE is not reachable in
+  practice (`grep -rn -i dtls src/ Cargo.toml Cargo.lock` is
+  empty). Rather than carry a `.trivyignore` that would obscure
+  the daily `security` scan's output, the Dockerfile now
+  overlays the patched `libssl.so.3` + `libcrypto.so.3`
+  (and the matching `/var/lib/dpkg/status.d/libssl3` metadata so
+  scanners see the fixed version) from `debian:12-slim`'s
+  security archive onto the distroless runtime stage. Multi-arch
+  (`--platform=$TARGETPLATFORM` on both overlay + final stages);
+  CI builds patched images for `linux/amd64` + `linux/arm64`.
+  Trivy 0.70.0 locally confirms 0 findings on the built image.
+
 ## [0.6.0-alpha] - 2026-12-03
 
 PR #66 (TARA/GovSSO signing-key rotation survival) + a hotfix for
@@ -1029,7 +1065,8 @@ covering the endpoints enumerated in the design document.
   `no-new-privileges`, tmpfs `/tmp`, resource limits, healthcheck.
 - `deny.toml` + `.cargo/audit.toml`.
 
-[Unreleased]: https://github.com/turnerrainer/TIM/compare/v0.6.0-alpha...HEAD
+[Unreleased]: https://github.com/turnerrainer/TIM/compare/v0.7.0-alpha...HEAD
+[0.7.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.6.0-alpha...v0.7.0-alpha
 [0.6.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.5.0-alpha...v0.6.0-alpha
 [0.5.0-alpha]: https://github.com/turnerrainer/TIM/compare/v0.4.1-alpha...v0.5.0-alpha
 [0.4.1-alpha]: https://github.com/turnerrainer/TIM/compare/v0.4.0-alpha...v0.4.1-alpha
