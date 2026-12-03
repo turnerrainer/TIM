@@ -26,6 +26,10 @@ RUN apt-get update && apt-get install -y \
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY migrations ./migrations
+# src/preflight/banned_defaults.rs loads this via include_str!; without
+# it the builder fails `cargo build --release` with "No such file or
+# directory".
+COPY preflight ./preflight
 RUN cargo build --release
 
 # Distroless :nonroot runs as UID 65532; no root, no shell, no apt.
