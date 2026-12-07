@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Bumped `serde_json` to `1.0.157` to clear RUSTSEC-2026-0649
+  (RawValue-from-Map skips JSON validation) and RUSTSEC-2026-0650
+  (stack overflow parsing `Value` from untrusted input). Both
+  advisories landed 2026-12-06 and tripped the daily `cargo audit`
+  schedule against `dev`; no API or config surface changes.
+
 ## [0.5.0-alpha] - 2026-12-03
 
 Three batched changes shipped together (PR #59 OTLP trace export +
