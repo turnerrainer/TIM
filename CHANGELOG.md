@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Bumped `serde`, `serde_core` and `serde_derive` from the yanked `1.0.229`
+  to `1.0.230` (lockfile only). `cargo audit --deny warnings` treats a
+  yanked crate as a denied warning, which turned the `security` workflow
+  red on every push and daily schedule run. Added
+  `tests/security_lockfile_not_yanked.rs` as an offline regression guard.
 - Bumped `serde_json` to `1.0.157` to clear RUSTSEC-2026-0649
   (RawValue-from-Map skips JSON validation) and RUSTSEC-2026-0650
   (stack overflow parsing `Value` from untrusted input). Both
